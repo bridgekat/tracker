@@ -181,6 +181,7 @@ lint                               plan errors, cycles, mismatches, deprecations
 graph [--under M] [--all] [--dot]  the dependency graph of the planned declarations (with --all,
       [--metrics[=lines,chars,size]] of every declaration) as JSON or Graphviz DOT, optionally
                                    with each declaration's size
+graph --workspace [--under M]     the declaration graph of the built Lake workspace as JSON
 ```
 
 | option | meaning |
@@ -266,6 +267,35 @@ default — `false`, empty, or absent — is left out.
 ```
 lake exe tracker graph --dot --under Numbers | dot -Tsvg -o numbers.svg
 ```
+
+#### Workspace graph
+
+```sh
+lake build
+lake exe tracker graph --workspace > graph.json
+```
+
+This JSON form includes the compiled library modules of the root package and its locally
+available Lake dependencies, including modules outside the root package's import closure.
+Imported modules are included as well, including the Lean toolchain modules used by the
+workspace. Tracker reads existing artifacts and uses the versions in the Lake manifest.
+
+The indexed `modules` and `nodes` tables use the same format as `graph --all`. Each module
+has a `package` index into an additional `packages` table. Package rows have a `name` and
+`compiledModules` count. The root package has `project: true`, and the Lean toolchain has
+`toolchain: true`. A package with no available compiled library modules has a count of zero.
+Artifacts from an incompatible toolchain are reported on stderr and counted separately as
+`incompatibleModules` on the owning package.
+Package counts cover the workspace even when `--under` filters the module and declaration tables.
+
+Real dependency edges can cross package boundaries. Public definitions, theorems, and axioms
+from dependencies are included, with edges passing through omitted private and generated
+constants. Project nodes carry the usual plan and progress metadata. Dependency nodes carry
+their declaration kind. Proof states and the optional `--metrics` describe the checked project.
+
+The first export reads the relevant compiled module parts in batches. Later exports reuse
+facts in `.lake/tracker/workspace/` for unchanged artifacts. This cache is used only by
+`graph --workspace`.
 
 ## Cache
 

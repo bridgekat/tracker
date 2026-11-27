@@ -67,15 +67,18 @@ def noCacheWarning (v : View) : IO Unit := do
 
 /-- A module by its module name, or by an unambiguous trailing part of it. Says why when nothing
 matches or several do. -/
-def resolveModule (v : View) (target : String) : IO (Option Name) := do
-  if let some m := v.modules.find? (·.toString == target) then return some m
-  match v.modules.filter (namedBy · target) with
+def resolveModuleName (modules : Array Name) (target : String) : IO (Option Name) := do
+  if let some m := modules.find? (·.toString == target) then return some m
+  match modules.filter (namedBy · target) with
   | #[m] => return some m
   | #[] => IO.eprintln s!"no module named '{target}'"; return none
   | hits =>
     IO.eprintln s!"'{target}' is ambiguous:"
     for m in hits do IO.eprintln s!"  {m}"
     return none
+
+def resolveModule (v : View) (target : String) : IO (Option Name) :=
+  resolveModuleName v.modules target
 
 /-- The declarations of the project, and the planned declarations' ids. -/
 def allIds (v : View) : Array Name :=
@@ -397,6 +400,25 @@ private def graphDeps (v : View) (all : Bool) (id : Name) : Array Name × Array 
 def graphMetrics : List (String × (CacheEntry → Option Nat)) :=
   [("lines", (·.lines)), ("chars", (·.chars)), ("size", (·.size))]
 
+private def graphFlag (b : Bool) : Option Json := if b then some (toJson true) else none
+
+private def graphText (s : String) : Option Json := if s.isEmpty then none else some (toJson s)
+
+def graphModuleFields (v : View) (m : Name) : List (String × Option Json) := [
+  ("desc", graphText (v.moduleDesc m)), ("plan", graphFlag (v.plan.modulePlan? m).isSome),
+  ("done", graphFlag (v.moduleDone m)), ("ready", graphFlag (v.moduleReady m))]
+
+def graphNodeFields (v : View) (id : Name) (metrics : List String) :
+    List (String × Option Json) :=
+  let n? := v.plan.node? id
+  let decl? := (v.entry? id).filter CacheEntry.declaration
+  let metricFields := graphMetrics.filterMap fun ((k, f) : String × (CacheEntry → Option Nat)) =>
+    if metrics.contains k then some (k, (decl? >>= f).map toJson) else none
+  [("planned", graphFlag n?.isSome), ("kind", (v.kindOf? id).map toJson),
+   ("state", some (toJson (v.state id).toString)), ("desc", graphText (v.descOf id)),
+   ("source", (n?.bind (·.source)).map toJson), ("wrong", (n?.bind (·.wrong)).map toJson),
+   ("deprecated", (n?.bind (·.deprecated)).map toJson)] ++ metricFields
+
 /--
 The graph as one JSON object of two tables, `modules` and `nodes`, which refer to each other and
 to themselves by index. A field at its default (false, empty, absent) is left out. Each of
@@ -407,31 +429,18 @@ def graphJson (v : View) (under? : Option Name) (all : Bool) (metrics : List Str
   let (modules, ids) := graphScope v under? all
   let moduleIdx : Std.HashMap Name Nat := modules.foldl (init := {}) fun m n => m.insert n m.size
   let nodeIdx : Std.HashMap Name Nat := ids.foldl (init := {}) fun m n => m.insert n m.size
-  let flag (b : Bool) : Option Json := if b then some (toJson true) else none
-  let text (s : String) : Option Json := if s.isEmpty then none else some (toJson s)
   let indexes (ns : Array Name) : Option Json :=
     (nonEmpty? (ns.filterMap (nodeIdx[·]?) |>.qsort (· < ·))).map toJson
-  let moduleJson := modules.map fun m => objOmitting [
+  let moduleJson := modules.map fun m => objOmitting <| [
     ("name", some (toJson m.toString)),
     ("parent", moduleIdx[m.getPrefix]?.map toJson),
-    ("desc", text (v.moduleDesc m)), ("exists", flag (v.moduleExists m)),
-    ("plan", flag (v.plan.modulePlan? m).isSome),
-    ("done", flag (v.moduleDone m)), ("ready", flag (v.moduleReady m))]
+    ("exists", graphFlag (v.moduleExists m))] ++ graphModuleFields v m
   let nodeJson := ids.map fun id =>
-    let n? := v.plan.node? id
     let (real, sugg) := graphDeps v all id
-    let decl? := (v.entry? id).filter CacheEntry.declaration
-    let metricFields : List (String × Option Json) :=
-      graphMetrics.filterMap fun ((k, f) : String × (CacheEntry → Option Nat)) =>
-        if metrics.contains k then some (k, (decl? >>= f).map toJson) else none
     objOmitting <| [
       ("id", some (toJson id.toString)),
       ("module", (v.moduleOf? id >>= (moduleIdx[·]?)).map toJson),
-      ("planned", flag n?.isSome), ("kind", (v.kindOf? id).map toJson),
-      ("state", some (toJson (v.state id).toString)), ("desc", text (v.descOf id)),
-      ("source", (n?.bind (·.source)).map toJson), ("wrong", (n?.bind (·.wrong)).map toJson),
-      ("deprecated", (n?.bind (·.deprecated)).map toJson),
-      ("deps", indexes real), ("suggested", indexes sugg)] ++ metricFields
+      ("deps", indexes real), ("suggested", indexes sugg)] ++ graphNodeFields v id metrics
   return Json.mkObj [("modules", toJson moduleJson), ("nodes", toJson nodeJson)]
 
 private def dotEscape (s : String) : String :=
@@ -465,21 +474,24 @@ def graphDot (v : View) (under? : Option Name) (all : Bool) : String := Id.run d
   out := out ++ "}\n"
   return out
 
-/-- `metrics?` is the value of `--metrics`: absent, empty for every metric, or a comma-separated
-list of them. -/
-def graph (v : View) (under? : Option String) (all dot : Bool) (metrics? : Option String) :
-    IO UInt32 := do
-  let mut under : Option Name := none
-  if let some m := under? then
-    let some r ← resolveModule v m | return 1
-    under := some r
+def parseGraphMetrics (metrics? : Option String) : IO (Option (List String)) := do
   let known := graphMetrics.map (·.1)
   let metrics := match metrics? with
     | none => []
     | some "" => known
     | some s => s.splitOn "," |>.filter (!·.isEmpty)
   if let some bad := metrics.find? (!known.contains ·) then
-    IO.eprintln s!"graph: unknown metric '{bad}' (known: {", ".intercalate known})"; return 2
+    IO.eprintln s!"graph: unknown metric '{bad}' (known: {", ".intercalate known})"; return none
+  return some metrics
+
+/-- `metrics?` is absent, empty for every metric, or a comma-separated list. -/
+def graph (v : View) (under? : Option String) (all dot : Bool) (metrics? : Option String) :
+    IO UInt32 := do
+  let mut under : Option Name := none
+  if let some m := under? then
+    let some r ← resolveModule v m | return 1
+    under := some r
+  let some metrics ← parseGraphMetrics metrics? | return 2
   if dot && !metrics.isEmpty then
     IO.eprintln "graph: --metrics is for the JSON form, not --dot"; return 2
   if dot then IO.print (graphDot v under all)

@@ -133,19 +133,21 @@ block. `ConstantInfo.getUsedConstantsAsSet` has an inductive type use its constr
 constructor use itself, which makes cycles of every inductive type; with those left out the graph
 is acyclic, as the memoized searches need it to be.
 -/
-def used (r : Reach) (c : Name) : Array Name :=
-  match r.env.find? c with
-  | some (.inductInfo val) => Id.run do
-    let block := val.all.flatMap fun t => match r.env.find? t with
+def usedConstants (find? : Name → Option ConstantInfo) (ci : ConstantInfo) : Array Name :=
+  match ci with
+  | .inductInfo val => Id.run do
+    let block := val.all.flatMap fun t => match find? t with
       | some (.inductInfo v) => t :: v.ctors
       | _ => [t]
     let mut out := val.type.getUsedConstantsAsSet
     for ctor in val.ctors do
-      if let some ci := r.env.find? ctor then out := out ++ ci.type.getUsedConstantsAsSet
+      if let some ci := find? ctor then out := out ++ ci.type.getUsedConstantsAsSet
     return out.toArray.filter (!block.contains ·)
-  | some (.ctorInfo val) => (val.type.getUsedConstantsAsSet.erase c).toArray
-  | some ci => (ci.getUsedConstantsAsSet.erase c).toArray
-  | none => #[]
+  | .ctorInfo val => (val.type.getUsedConstantsAsSet.erase ci.name).toArray
+  | _ => (ci.getUsedConstantsAsSet.erase ci.name).toArray
+
+def used (r : Reach) (c : Name) : Array Name :=
+  (r.env.find? c).map (usedConstants r.env.find?) |>.getD #[]
 
 /-- The bit of an axiom in the masks of `axioms`, allocated on first sight. -/
 def axiomBit (r : Reach) (a : Name) : IO Nat := do

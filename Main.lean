@@ -3,8 +3,8 @@ Copyright (c) 2026 Great Bay University. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tracker
-import Lake.Load.Package
-import Lake.Config.Module
+import Tracker.WorkspaceGraph
+import Lake
 
 open Lean Tracker
 
@@ -50,6 +50,8 @@ usage: tracker [--root DIR] [--dir DIR] [--roots A,B] [--no-exts] [--no-check] <
         [--metrics[=lines,chars,size]]  of every declaration) as JSON or Graphviz DOT; --metrics
                                     adds each declaration's source lines and characters and the
                                     size of its compiled terms to the JSON
+  graph --workspace [--under M]    declaration graph of the built Lake workspace, with package
+                                    ownership and referenced Lean toolchain modules (JSON)
 
 Modules are named by module name (Numbers.Odd), declarations by id (Numbers.IsOdd.add_odd);
 either may be shortened to an unambiguous trailing part.
@@ -65,14 +67,14 @@ modules or the options changed since it was written, or the plan names ids it ha
 
 def commands : List String := ["check", "status", "ready", "show", "lint", "graph"]
 
-/-- Load the project's Lake configuration without resolving dependencies or building modules. -/
-def loadProjectPackage (root : System.FilePath) : IO (Option Lake.Package) := do
+/-- Describe how to load the project's Lake configuration without resolving dependencies. -/
+def projectLoadConfig (root : System.FilePath) : IO (Option Lake.LoadConfig) := do
   unless ← Lake.configFileExists (root / Lake.defaultConfigFile) do return none
   let wsDir ← IO.FS.realPath root
   let lean ← Lake.LeanInstall.get (← findSysroot) (collocated := true)
   let lakeEnv ← (Lake.Env.compute (Lake.LakeInstall.ofLean lean) lean (← Lake.findElanInstall?)).adapt
     IO.userError
-  (Lake.loadPackage { wsDir, lakeEnv }).toBaseIO
+  return some { wsDir, lakeEnv }
 
 /-- Use Lake's library globs, including the default glob for each declared library root. -/
 def builtLibraryModules (pkg : Lake.Package) : IO (Array Name) := do
@@ -138,8 +140,16 @@ unsafe def run (a : Args) : IO UInt32 := do
     return 2
   if cmd == "show" && a.positional[1]?.isNone then
     IO.eprintln "show: give a module name or an id"; return 2
+  let workspace := cmd == "graph" && a.flags.contains "workspace"
+  if workspace && a.flags.contains "dot" then
+    IO.eprintln "graph: --workspace exports JSON"; return 2
   let previous ← readCache root
-  let pkg ← loadProjectPackage root
+  let cfg ← projectLoadConfig root
+  let pkg ← match cfg with
+    | some c => (Lake.loadPackage c).toBaseIO
+    | none => pure none
+  if workspace && pkg.isNone then
+    IO.eprintln "graph: --workspace needs a Lake configuration"; return 2
   let cachedRoots := (previous.map (·.roots)).getD #[]
   let roots ← match a.flags.get? "roots" with
     | some r =>
@@ -176,12 +186,18 @@ unsafe def run (a : Args) : IO UInt32 := do
     «show» v target
   | "lint" => lint v
   | "graph" =>
+    if workspace then
+      let some c := cfg | return 2
+      let some p := pkg | return 2
+      return ← graphWorkspace v c p roots (a.flags.get? "under") (a.flags.get? "metrics")
     graph v (a.flags.get? "under") (a.flags.contains "all") (a.flags.contains "dot")
       (a.flags.get? "metrics")
   | _ => return 2
 
 unsafe def main (argv : List String) : IO UInt32 := do
-  try run (parseArgs argv)
+  try
+    if let ["_workspace-scan", input] := argv then scanWorkspaceBatch input
+    else run (parseArgs argv)
   catch e =>
     IO.eprintln s!"error: {e}"
     return 1
