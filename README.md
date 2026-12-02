@@ -181,7 +181,8 @@ lint                               plan errors, cycles, mismatches, deprecations
 graph [--under M] [--all] [--dot]  the dependency graph of the planned declarations (with --all,
       [--metrics[=lines,chars,size]] of every declaration) as JSON or Graphviz DOT, optionally
                                    with each declaration's size
-graph --workspace [--under M]     the declaration graph of the built Lake workspace as JSON
+graph --workspace [--under M]     the declaration graph of the built Lake workspace as JSON,
+      [--metrics[=…]]              optionally with each declaration's size
 ```
 
 | option | meaning |
@@ -291,7 +292,9 @@ Package counts cover the workspace even when `--under` filters the module and de
 Real dependency edges can cross package boundaries. Public definitions, theorems, and axioms
 from dependencies are included, with edges passing through omitted private and generated
 constants. Project nodes carry the usual plan and progress metadata. Dependency nodes carry
-their declaration kind. Proof states and the optional `--metrics` describe the checked project.
+their declaration kind. Proof states describe the checked project. `--metrics` adds the metrics to
+the declarations of every package. `size` is read from the compiled modules; `lines` and `chars`
+are absent for declarations that record no source range, and `chars` for modules without source.
 
 The first export reads the relevant compiled module parts in batches. Later exports reuse
 facts in `.lake/tracker/workspace/` for unchanged artifacts. This cache is used only by

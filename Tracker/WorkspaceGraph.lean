@@ -10,7 +10,7 @@ open Lean System
 
 namespace Tracker
 
-private def workspaceCacheVersion : Nat := 2
+private def workspaceCacheVersion : Nat := 3
 
 private structure ScanRequest where
   name : Name
@@ -26,8 +26,9 @@ private structure ModuleFacts where
   compatible : Bool := true
   imports : Array Name := #[]
   names : Array String := #[]
-  /-- Name index, visible kind (if any), and referenced name indexes. -/
-  declarations : Array (Nat × Option String × Array Nat) := #[]
+  /-- Name index, visible kind (if any), referenced name indexes, and for a visible declaration
+  its metrics in the order of `graphMetrics`. -/
+  declarations : Array (Nat × Option String × Array Nat × Array (Option Nat)) := #[]
   deriving FromJson, ToJson
 
 private structure Names where
@@ -69,7 +70,25 @@ private def exportedKind (id : Name) (ci : ConstantInfo) : Option String :=
     | .axiomInfo _ => some "axiom"
     | _ => none
 
-private def extractFacts (request : ScanRequest) : IO ModuleFacts := do
+/-- The declaration ranges a module records, which are in its server and private parts. -/
+private unsafe def declRangesImpl (data : ModuleData) : Std.HashMap Name DeclarationRanges := Id.run do
+  let mut ranges := {}
+  for (ext, entries) in data.entries do
+    if ext == ``Lean.declRangeExt then
+      for entry in entries do
+        let (id, r) : Name × DeclarationRanges := unsafeCast entry
+        ranges := ranges.insert id r
+  return ranges
+
+@[implemented_by declRangesImpl]
+private opaque declRanges (data : ModuleData) : Std.HashMap Name DeclarationRanges
+
+/-- Where the sources of the workspace and of the toolchain are. -/
+private def sourcePath : IO System.SearchPath := do
+  let lean := (← findSysroot) / "src" / "lean"
+  return (← getSrcSearchPath) ++ [lean / "lake", lean]
+
+private def extractFacts (sources : System.SearchPath) (request : ScanRequest) : IO ModuleFacts := do
   let parts ← readModuleDataParts request.parts
   let some (publicData, _) := parts[0]?
     | throw <| IO.userError "empty compiled module"
@@ -80,6 +99,8 @@ private def extractFacts (request : ScanRequest) : IO ModuleFacts := do
   let constants : Std.HashMap Name ConstantInfo :=
     data.constants.foldl (fun map ci => map.insert ci.name ci) {}
   let exported : Std.HashSet Name := publicData.constNames.foldl (·.insert ·) {}
+  let ranges := declRanges data
+  let starts ← sourceLines sources request.name
   let mut table : Names := {}
   let mut declarations := #[]
   for ci in data.constants do
@@ -91,13 +112,18 @@ private def extractFacts (request : ScanRequest) : IO ModuleFacts := do
       let (refId, table') := table.intern ref.toString
       table := table'
       refs := refs.push refId
-    declarations := declarations.push (id, kind, refs)
+    let metrics := if kind.isNone then #[] else
+      let (lines, chars) := match ranges[ci.name]? with
+        | some r => let (l, c) := rangeMetrics starts r.range; (some l, c)
+        | none => (none, none)
+      #[lines, chars, some (termSize (constants[·]?) ci.name)]
+    declarations := declarations.push (id, kind, refs, metrics)
   return {
     fingerprint := request.fingerprint, imports := data.imports.map (·.module)
     names := table.names, declarations }
 
-private def scanModule (request : ScanRequest) : IO Unit := do
-  let facts ← try extractFacts request catch e =>
+private def scanModule (sources : System.SearchPath) (request : ScanRequest) : IO Unit := do
+  let facts ← try extractFacts sources request catch e =>
     if e.toString.endsWith "incompatible header" then
       pure { fingerprint := request.fingerprint, compatible := false }
     else throw e
@@ -117,8 +143,9 @@ def scanWorkspaceBatch (input : FilePath) : IO UInt32 := do
   let json ← IO.FS.readFile input
   let .ok (requests : Array ScanRequest) := Json.parse json >>= fromJson?
     | throw <| IO.userError "invalid workspace scan request"
+  let sources ← sourcePath
   for request in requests do
-    try scanModule request
+    try scanModule sources request
     catch e => throw <| IO.userError s!"{request.name}: {e}"
   return 0
 
@@ -205,6 +232,7 @@ private structure CompiledDecl where
   module : Name
   kind : Option String
   refs : Array Nat
+  metrics : Array (Option Nat)
 
 private structure CompiledGraph where
   names : Names := {}
@@ -224,10 +252,10 @@ private def CompiledGraph.add (graph : CompiledGraph) (name : Name) (owner : Nat
     indexes := indexes.push idx
     table := updated
   let mut constants := graph.constants
-  for (id, kind, refs) in facts.declarations do
+  for (id, kind, refs, metrics) in facts.declarations do
     constants := constants.insert indexes[id]! {
       module := name
-      kind
+      kind, metrics
       refs := refs.map (fun ref => indexes[ref]!) }
   return { graph with names := table, constants, modules := graph.modules.insert name owner }
 
@@ -395,7 +423,10 @@ private def writeWorkspace (v : View) (g : CompiledGraph) (packages : Array Pack
     let suggested := (suggested.filterMap (fun id => nodeIndex[id.toString]?)).qsort (· < ·)
     let fields := match node.projectId with
       | some id => graphNodeFields v id metrics
-      | none => [("kind", node.kind.map toJson)]
+      | none =>
+        let values := ((node.compiled >>= (g.constants[·]?)).map (·.metrics)).getD #[]
+        ("kind", node.kind.map toJson) :: (graphMetrics.zipIdx.filterMap fun ((k, _), i) =>
+          if metrics.contains k then some (k, (values[i]?.join).map toJson) else none)
     let row := objOmitting <| [
       ("id", some (toJson node.id)), ("module", (moduleIndex[node.module]?).map toJson),
       ("deps", (nonEmpty? indexes).map toJson), ("suggested", (nonEmpty? suggested).map toJson)] ++ fields

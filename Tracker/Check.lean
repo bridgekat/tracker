@@ -211,10 +211,10 @@ end Reach
 
 /-- The terms of a constant: its type and value, and for an inductive type its constructors'
 types. -/
-private def termsOf (env : Environment) (ci : ConstantInfo) : Array Expr :=
+private def termsOf (find? : Name → Option ConstantInfo) (ci : ConstantInfo) : Array Expr :=
   match ci with
   | .inductInfo val => val.ctors.foldl (init := #[ci.type]) fun a c =>
-    match env.find? c with
+    match find? c with
     | some ctor => a.push ctor.type
     | none => a
   | _ => #[ci.type] ++ (ci.value? (allowOpaque := true)).toList
@@ -223,13 +223,14 @@ private def termsOf (env : Environment) (ci : ConstantInfo) : Array Expr :=
 The size of a declaration's compiled terms: the number of distinct subterms of its terms
 (`termsOf`), each counted once however often it occurs, so the size of the DAG the kernel checks
 rather than of its unfolding, which can be astronomical. The auxiliary constants the elaborator
-abstracted out of it (`foo._proof_1`, `foo.match_1`) are counted as part of it.
+abstracted out of it (`foo._proof_1`, `foo.match_1`) are counted as part of it. They are in the
+module of `id`, so `find?` need not look further than that.
 -/
-partial def termSize (env : Environment) (id : Name) : Nat := Id.run do
-  let some ci := env.find? id | return 0
+partial def termSize (find? : Name → Option ConstantInfo) (id : Name) : Nat := Id.run do
+  let some ci := find? id | return 0
   let mut seen : Std.HashSet Expr := {}
   let mut done : Std.HashSet Name := ({} : Std.HashSet Name).insert id
-  let mut todo : Array Expr := termsOf env ci
+  let mut todo : Array Expr := termsOf find? ci
   while true do
     let some e := todo.back? | break
     todo := todo.pop
@@ -243,7 +244,7 @@ partial def termSize (env : Environment) (id : Name) : Nat := Id.run do
     | .const c _ =>
       if !done.contains c && c.isInternalDetail && id.isPrefixOf c then
         done := done.insert c
-        if let some aux := env.find? c then todo := todo ++ termsOf env aux
+        if let some aux := find? c then todo := todo ++ termsOf find? aux
     | _ => pure ()
   return seen.size
 
@@ -302,7 +303,7 @@ def resolveEntry (r : Reach) (all : Closure) (sources : Std.HashMap Name (Array 
       axioms := if axioms.all standardAxioms.contains then #[] else axioms
       signature := sig
       doc := (← findDocString? env id).map trim
-      lines, chars, size := if declaration then some (termSize env id) else none }
+      lines, chars, size := if declaration then some (termSize env.find? id) else none }
     return (entry, module, ← r.reach all id)
 
 /-- Import the project's root modules, running their initializers unless `loadExts` is false. -/
