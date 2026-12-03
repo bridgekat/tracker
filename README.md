@@ -179,8 +179,8 @@ ready [--json]                     modules whose outside dependencies are all pr
 show <module | id>                 a module's brief, or everything about one declaration
 lint                               plan errors, cycles, mismatches, deprecations, superseded fields
 graph [--under M] [--all] [--dot]  the dependency graph of the planned declarations (with --all,
-      [--metrics[=lines,chars,size]] of every declaration) as JSON or Graphviz DOT, optionally
-                                   with each declaration's size
+      [--metrics[=lines,size,…]]   of every declaration) as JSON or Graphviz DOT, optionally
+                                   with each declaration's size and signs of how its proof reads
 graph --workspace [--under M]     the declaration graph of the built Lake workspace as JSON,
       [--metrics[=…]]              optionally with each declaration's size
 ```
@@ -252,13 +252,21 @@ default — `false`, empty, or absent — is left out.
   directly, planned or not, passing only through the constants that are neither (auxiliary and
   private ones); the planned-level ones follow from these by the same rule.
 - `desc` is the description in force: the doc comment, else the plan's `desc`.
-- `--metrics` adds to each node that is a declaration the metrics named (all three when none is):
+- `--metrics` adds to each node that is a declaration the metrics named (all of them when none is):
 
   | field | meaning |
   |---|---|
   | `lines` | lines of source, doc comment and attributes included |
   | `chars` | characters (code points) of the same source text |
   | `size` | nodes of the compiled terms — type and value, and an inductive type's constructors — with each distinct subterm counted once, and the auxiliary constants the elaborator abstracted out of the proof (`_proof_1`, `match_1`) counted as part of it |
+  | `statement` | for a theorem, a key that theorems with the same statement share, up to the names of variables and universes |
+  | `load` | for a theorem, the most facts a reader must hold in mind at one point of the proof: hypotheses, assumptions and named steps from where they are introduced to their last use |
+  | `unusedSteps` | for a theorem, the named steps (`have`) that nothing after them uses, unless the name starts with `_` |
+  | `unusedHyps` | for a theorem, the named parameters that neither the proof nor the rest of the statement uses, unless the name starts with `_` |
+
+  The last three count a name only if the module's source contains it, which leaves out the names
+  tactics invent. They need the source, as `chars` does. They are signs to look at, and not a
+  judgement of the proof: `load` falls, for one, when steps are written in place without a name.
 
   `chars` needs the module's `.lean` source, found on `LEAN_SRC_PATH` (set by `lake env` and
   `lake exe`), else under the working directory; it is absent without one. Metrics are JSON only.
@@ -295,6 +303,7 @@ constants. Project nodes carry the usual plan and progress metadata. Dependency 
 their declaration kind. Proof states describe the checked project. `--metrics` adds the metrics to
 the declarations of every package. `size` is read from the compiled modules; `lines` and `chars`
 are absent for declarations that record no source range, and `chars` for modules without source.
+`load`, `unusedSteps` and `unusedHyps` are for the checked project only.
 
 The first export reads the relevant compiled module parts in batches. Later exports reuse
 facts in `.lake/tracker/workspace/` for unchanged artifacts. This cache is used only by

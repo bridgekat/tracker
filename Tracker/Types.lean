@@ -213,6 +213,11 @@ structure CacheEntry where
   chars : Option Nat := none
   /-- Nodes of the compiled terms, as a DAG: see `Tracker.termSize`. -/
   size : Option Nat := none
+  /-- For a theorem: see `Tracker.statementKey`, `load`, `unusedSteps` and `unusedHyps`. -/
+  statement : Option Nat := none
+  load : Option Nat := none
+  unusedSteps : Option Nat := none
+  unusedHyps : Option Nat := none
   deriving Inhabited
 
 namespace CacheEntry
@@ -236,7 +241,9 @@ instance : ToJson CacheEntry where
     ("axioms", (nonEmpty? e.axioms).map toJson), ("refs", (nonEmpty? e.refs).map toJson),
     ("signature", if e.signature.isEmpty then none else some (toJson e.signature)),
     ("doc", e.doc.map toJson), ("lines", e.lines.map toJson), ("chars", e.chars.map toJson),
-    ("size", e.size.map toJson)]
+    ("size", e.size.map toJson), ("statement", e.statement.map toJson),
+    ("load", e.load.map toJson), ("unusedSteps", e.unusedSteps.map toJson),
+    ("unusedHyps", e.unusedHyps.map toJson)]
 
 instance : FromJson CacheEntry where
   fromJson? j := do
@@ -255,7 +262,9 @@ instance : FromJson CacheEntry where
       kind, module := ← opt "module", line := ← opt "line"
       axioms := (← opt "axioms").getD #[], refs := (← opt "refs").getD #[]
       signature := (← opt "signature").getD "", doc := ← opt "doc"
-      lines := ← opt "lines", chars := ← opt "chars", size := ← opt "size" }
+      lines := ← opt "lines", chars := ← opt "chars", size := ← opt "size"
+      statement := ← opt "statement", load := ← opt "load"
+      unusedSteps := ← opt "unusedSteps", unusedHyps := ← opt "unusedHyps" }
 
 end CacheEntry
 
@@ -266,7 +275,7 @@ structure Regression where
   deriving ToJson, FromJson, Inhabited
 
 /-- Bumped whenever the cache's meaning changes; a cache of another version is stale. -/
-def cacheVersion : Nat := 7
+def cacheVersion : Nat := 8
 
 /-- A module an entry is in. The project's modules are fingerprinted at check time; a module
 outside the project is only named. -/

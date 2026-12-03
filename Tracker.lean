@@ -8,4 +8,5 @@ import Tracker.Plan
 import Tracker.Graph
 import Tracker.Cache
 import Tracker.Check
+import Tracker.Proof
 import Tracker.Commands

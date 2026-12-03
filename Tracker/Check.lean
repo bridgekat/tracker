@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tracker.Types
 import Tracker.Plan
 import Tracker.Cache
+import Tracker.Proof
 import Lake.Config.Module
 
 /-!
@@ -257,15 +258,15 @@ def lineStarts (text : String) : Array Nat := Id.run do
     if c == '\n' then out := out.push i
   return out
 
-/-- Use the local library's source path, then try `LEAN_SRC_PATH` and the working directory. -/
-def sourceLines (sp : SearchPath) (m : Name) (pkg : Option Lake.Package := none) :
-    IO (Option (Array Nat)) := do
+/-- The source text of a module. Use the local library's source path, then try `LEAN_SRC_PATH` and
+the working directory. -/
+def sourceText (sp : SearchPath) (m : Name) (pkg : Option Lake.Package := none) :
+    IO (Option String) := do
   if let some mod := pkg.bind (·.findModule? m) then
-    if ← mod.leanFile.pathExists then
-      return some (lineStarts (← IO.FS.readFile mod.leanFile))
+    if ← mod.leanFile.pathExists then return some (← IO.FS.readFile mod.leanFile)
   let p := (← sp.findModuleWithExt "lean" m).getD (modToFilePath "." m "lean")
   unless ← p.pathExists do return none
-  return some (lineStarts (← IO.FS.readFile p))
+  return some (← IO.FS.readFile p)
 
 /-- Lines and characters of the source text a declaration range spans. -/
 def rangeMetrics (starts : Option (Array Nat)) (r : DeclarationRange) : Nat × Option Nat :=
@@ -278,10 +279,10 @@ def rangeMetrics (starts : Option (Array Nat)) (r : DeclarationRange) : Nat × O
 
 /--
 Resolve one id: what it is, where, what it rests on, how large it is, and the entries it refers
-to through the other constants of the project, as ids. `sources` holds the `lineStarts` of the
-project's modules. Runs in `CoreM` for ranges and pretty printing.
+to through the other constants of the project, as ids. `sources` holds the `lineStarts` and the
+`sourceWords` of the project's modules. Runs in `CoreM` for ranges and pretty printing.
 -/
-def resolveEntry (r : Reach) (all : Closure) (sources : Std.HashMap Name (Array Nat))
+def resolveEntry (r : Reach) (all : Closure) (sources : Std.HashMap Name (Array Nat × Std.HashSet String))
     (declaration : Bool) (id : Name) : CoreM (CacheEntry × Option Name × Array Name) := do
   let env ← getEnv
   match env.find? id with
@@ -294,16 +295,22 @@ def resolveEntry (r : Reach) (all : Closure) (sources : Std.HashMap Name (Array 
       pure (f.fmt.pretty 100)) (fun _ => pure "")
     let kind : DeclKind := if ci.isTheorem then .theorem else if ci.isAxiom then .axiom else .definition
     let module := r.moduleOf id
+    let source := module.bind (sources[·]?)
     let (lines, chars) := match range, declaration with
-      | some rs, true => let (l, c) := rangeMetrics (module >>= (sources[·]?)) rs.range; (some l, c)
+      | some rs, true => let (l, c) := rangeMetrics (source.map Prod.fst) rs.range; (some l, c)
       | _, _ => (none, none)
+    let signs ← match ci, source, declaration with
+      | .thmInfo t, some (_, words), true => proofSigns env words t
+      | _, _, _ => pure {}
     let entry : CacheEntry := {
       id, declaration, kind
       line := range.map (·.range.pos.line)
       axioms := if axioms.all standardAxioms.contains then #[] else axioms
       signature := sig
       doc := (← findDocString? env id).map trim
-      lines, chars, size := if declaration then some (termSize env.find? id) else none }
+      lines, chars, size := if declaration then some (termSize env.find? id) else none
+      statement := if declaration && ci.isTheorem then some (statementKey ci) else none
+      load := signs.load, unusedSteps := signs.unusedSteps, unusedHyps := signs.unusedHyps }
     return (entry, module, ← r.reach all id)
 
 /-- Import the project's root modules, running their initializers unless `loadExts` is false. -/
@@ -364,9 +371,9 @@ def checkEnv (env : Environment) (plan : Plan) (roots : Array Name)
   -- module an entry is in, by name only
   let mut modules : Array ModuleRec := #[]
   let sp ← getSrcSearchPath
-  let mut sources : Std.HashMap Name (Array Nat) := {}
+  let mut sources : Std.HashMap Name (Array Nat × Std.HashSet String) := {}
   for m in projectModules do
-    if let some s ← sourceLines sp m pkg then sources := sources.insert m s
+    if let some s ← sourceText sp m pkg then sources := sources.insert m (lineStarts s, sourceWords s)
     let olean ← findOLean m
     let doc := (getModuleDoc? env m).bind fun ds => ds[0]?.map fun d => trim d.doc
     modules := modules.push {

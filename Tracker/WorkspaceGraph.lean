@@ -10,7 +10,7 @@ open Lean System
 
 namespace Tracker
 
-private def workspaceCacheVersion : Nat := 3
+private def workspaceCacheVersion : Nat := 4
 
 private structure ScanRequest where
   name : Name
@@ -27,7 +27,7 @@ private structure ModuleFacts where
   imports : Array Name := #[]
   names : Array String := #[]
   /-- Name index, visible kind (if any), referenced name indexes, and for a visible declaration
-  its metrics in the order of `graphMetrics`. -/
+  the first of `graphMetrics`, in that order; the others are for the checked project. -/
   declarations : Array (Nat × Option String × Array Nat × Array (Option Nat)) := #[]
   deriving FromJson, ToJson
 
@@ -100,7 +100,7 @@ private def extractFacts (sources : System.SearchPath) (request : ScanRequest) :
     data.constants.foldl (fun map ci => map.insert ci.name ci) {}
   let exported : Std.HashSet Name := publicData.constNames.foldl (·.insert ·) {}
   let ranges := declRanges data
-  let starts ← sourceLines sources request.name
+  let starts := (← sourceText sources request.name).map lineStarts
   let mut table : Names := {}
   let mut declarations := #[]
   for ci in data.constants do
@@ -116,7 +116,8 @@ private def extractFacts (sources : System.SearchPath) (request : ScanRequest) :
       let (lines, chars) := match ranges[ci.name]? with
         | some r => let (l, c) := rangeMetrics starts r.range; (some l, c)
         | none => (none, none)
-      #[lines, chars, some (termSize (constants[·]?) ci.name)]
+      #[lines, chars, some (termSize (constants[·]?) ci.name),
+        if ci.isTheorem then some (statementKey ci) else none]
     declarations := declarations.push (id, kind, refs, metrics)
   return {
     fingerprint := request.fingerprint, imports := data.imports.map (·.module)

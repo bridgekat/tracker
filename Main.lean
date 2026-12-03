@@ -47,9 +47,9 @@ usage: tracker [--root DIR] [--dir DIR] [--roots A,B] [--no-exts] [--no-check] <
   show <module | id>                a module's brief, or everything about one declaration
   lint                              plan errors, cycles, mismatches, deprecations, superseded fields
   graph [--under M] [--all] [--dot] the dependency graph of the planned declarations (with --all,
-        [--metrics[=lines,chars,size]]  of every declaration) as JSON or Graphviz DOT; --metrics
-                                    adds each declaration's source lines and characters and the
-                                    size of its compiled terms to the JSON
+        [--metrics[=lines,size,…]]  of every declaration) as JSON or Graphviz DOT; --metrics
+                                    adds each declaration's source lines and characters, the size
+                                    of its compiled terms, and signs of how its proof reads
   graph --workspace [--under M]    declaration graph of the built Lake workspace, with package
                                     ownership and referenced Lean toolchain modules (JSON)
 

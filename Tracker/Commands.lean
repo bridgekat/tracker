@@ -398,7 +398,8 @@ private def graphDeps (v : View) (all : Bool) (id : Name) : Array Name × Array 
 
 /-- The metrics `graph --metrics` can add to each node, as the cache records them. -/
 def graphMetrics : List (String × (CacheEntry → Option Nat)) :=
-  [("lines", (·.lines)), ("chars", (·.chars)), ("size", (·.size))]
+  [("lines", (·.lines)), ("chars", (·.chars)), ("size", (·.size)), ("statement", (·.statement)),
+   ("load", (·.load)), ("unusedSteps", (·.unusedSteps)), ("unusedHyps", (·.unusedHyps))]
 
 private def graphFlag (b : Bool) : Option Json := if b then some (toJson true) else none
 
