@@ -12,6 +12,10 @@ namespace Tracker
 
 private def workspaceCacheVersion : Nat := 4
 
+/-- The format number of the export. A reader refuses a number it does not know, so raise it
+whenever a field changes its meaning, or a reader needs a field that earlier exports lack. -/
+private def workspaceFormat : Nat := 1
+
 private structure ScanRequest where
   name : Name
   path : FilePath
@@ -405,7 +409,7 @@ private def writeWorkspace (v : View) (g : CompiledGraph) (packages : Array Pack
       ("exists", if info.compiled then some (toJson true) else none)] ++
       (if info.package == 0 then graphModuleFields v m else [])
   let out ← IO.getStdout
-  out.putStr ("{\"packages\":" ++ (toJson packagesJson).compress ++
+  out.putStr (s!"\{\"format\":{workspaceFormat},\"packages\":" ++ (toJson packagesJson).compress ++
     ",\"modules\":" ++ (toJson modulesJson).compress ++ ",\"nodes\":[")
   let mut memo : Std.HashMap Nat (Array Nat) := {}
   for i in [:nodes.size] do

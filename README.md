@@ -289,6 +289,10 @@ available Lake dependencies, including modules outside the root package's import
 Imported modules are included as well, including the Lean toolchain modules used by the
 workspace. Tracker reads existing artifacts and uses the versions in the Lake manifest.
 
+The export starts with its `format` number, now 1. It is raised whenever a field changes its
+meaning or a reader needs a new one, so a program that reads the export should refuse a number
+it does not know.
+
 The indexed `modules` and `nodes` tables use the same format as `graph --all`. Each module
 has a `package` index into an additional `packages` table. Package rows have a `name` and
 `compiledModules` count. The root package has `project: true`, and the Lean toolchain has
